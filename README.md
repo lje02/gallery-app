@@ -67,7 +67,7 @@ npm run dev
 sudo apt update && sudo apt install -y git
 ## 进入目录、克隆仓库
 cd/ opt
-git clone git@github.com:lje02/gallery-app.git gallery-app
+git clone git@github.com:lje02/gallery-app.git
 cd gallery-app
 ./scripts/first-deploy.sh
 ```
