@@ -63,11 +63,15 @@ npm run dev
 在 VPS 上 clone 好仓库后，一个脚本搞定：装 Docker（如果没装）、生成 `.env`（会话密钥自动生成，数据库连接和 R2 那几项会在终端里交互式问你，一项项输入就行，不用自己去开编辑器改文件）、构建启动、创建管理员账号。
 
 ```bash
-git clone git@github.com:你的用户名/仓库名.git gallery-app
+## git 安装
+sudo apt update && sudo apt install -y git
+## 进入目录、克隆仓库
+cd/ opt
+git clone git@github.com:lje02/gallery-app.git gallery-app
 cd gallery-app
 ./scripts/first-deploy.sh
 ```
-
+其它脚本作用看/scripts 目录
 `docker-compose.yml` 里 3000 端口只绑在 VPS 的 `127.0.0.1` 上，不对公网暴露（Docker 发布端口是直接改 `iptables`，跑在 `ufw` 规则前面生效，光靠防火墙"只放行 22/80/443"是挡不住 Docker 自己开的端口的，所以干脆从源头上不监听公网接口）。
 
 跑完之后想先测试一下，有两种办法：
