@@ -72,6 +72,7 @@ cd gallery-app
 ./scripts/first-deploy.sh
 ```
 其它脚本作用看/scripts 目录
+
 `docker-compose.yml` 里 3000 端口只绑在 VPS 的 `127.0.0.1` 上，不对公网暴露（Docker 发布端口是直接改 `iptables`，跑在 `ufw` 规则前面生效，光靠防火墙"只放行 22/80/443"是挡不住 Docker 自己开的端口的，所以干脆从源头上不监听公网接口）。
 
 跑完之后想先测试一下，有两种办法：
