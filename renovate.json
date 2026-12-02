@@ -1,0 +1,28 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Asia/Shanghai",
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "description": "Dockerfile 里三个 stage 的 node:*-alpine 基础镜像分到同一个 PR 里一起升级，避免三个 stage 版本不小心升到不一致；不自动合并，人工确认一下 changelog/安全公告再点合并。",
+      "matchManagers": ["dockerfile"],
+      "matchDepNames": ["node"],
+      "groupName": "Node.js base image (Dockerfile)",
+      "commitMessageTopic": "Node.js base image",
+      "automerge": false
+    },
+    {
+      "description": "npm 依赖里的 patch/minor 更新分组打包，减少 PR 数量；major 版本升级（可能有breaking change）单独出 PR 方便逐个评估。",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "npm dependencies (non-major)"
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security"]
+  },
+  "prConcurrentLimit": 5
+}

@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* 日间主题默认值：暖调纸感——米白底 + 暖黑字 + 赭橙强调色。这几个值平时会被 layout.tsx 里
+     <html style> 按后台配置覆盖（见 lib/settings.ts 的 DEFAULTS），这里是兜底。 */
+  --bg-color: #f6f3ee;
+  --text-color: #1f1b16;
+  --accent-color: #c2410c;
+  --accent-contrast: #ffffff; /* 强调色配白字；后台改了强调色后由 layout.tsx 按亮度动态算 */
+  color-scheme: light; /* 让浏览器自带的滚动条、输入框、自动填充跟页面一致 */
+
+  /* 这些都是"文字颜色"在不同透明度下的派生色，用于次要文字、边框、卡片底色这些地方。
+     不管背景选深色还是浅色，跟着文字颜色走就永远能保证够用的对比度 —
+     写死成白色的话，背景一旦选浅色，白字/白边就直接糊在上面看不见了。 */
+  --fg-5: color-mix(in srgb, var(--text-color) 5%, transparent);
+  --fg-10: color-mix(in srgb, var(--text-color) 10%, transparent);
+  --fg-20: color-mix(in srgb, var(--text-color) 20%, transparent);
+  --fg-30: color-mix(in srgb, var(--text-color) 30%, transparent);
+  --fg-50: color-mix(in srgb, var(--text-color) 50%, transparent);
+  --fg-60: color-mix(in srgb, var(--text-color) 60%, transparent);
+  --fg-70: color-mix(in srgb, var(--text-color) 70%, transparent);
+  --fg-80: color-mix(in srgb, var(--text-color) 80%, transparent);
+}
+
+/* 夜间模式：整套变量单独覆盖一份，跟后台配的日间色（--bg-color 等）完全脱钩。
+   --fg-* 是从 --text-color 用 color-mix 派生的，这里不用重复写，切到暗色后它们会自动跟着变。
+   配色走极简深色：近黑底 + 近白字 + 靛紫强调色，中性灰调，让照片自己的颜色成为画面主角。 */
+/* !important 是必须的：--bg-color 等变量是 layout.tsx 里用 <html style={{...}}> 内联样式设的
+   （承载后台配的日间色），内联样式的优先级天生高于这里的 class 选择器，不加 !important 切换不会生效。 */
+html.dark-mode {
+  --bg-color: #09090b !important;
+  --text-color: #fafafa !important;
+  --accent-color: #818cf8 !important;
+  --accent-contrast: #09090b !important;
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+/* 悬浮 header：吸顶、实心，跟着当前主题走——背景就是页面底色，文字就是正文色，
+   底部一条淡淡的细边。不用半透明和模糊，日间/夜间观感一致、干净。
+   子元素（标题、图标按钮）靠 CSS 继承拿到 --header-text。 */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  --header-bg: var(--bg-color);
+  --header-text: var(--text-color);
+  background-color: var(--header-bg);
+  color: var(--header-text);
+  border-bottom: 1px solid var(--fg-10);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* 页头按钮在 layout/组件里写的悬停底色是 hover:bg-white/10，在浅色页头上看不见，
+   统一换成跟随文字色的淡色（深色页头上同样合适）。 */
+.site-header .hover\:bg-white\/10:hover {
+  background-color: var(--fg-10);
+}
+
+/* 标题：在页头文字色的基础上再多混一点强调色，比页头里其他图标更醒目一点 */
+.site-title {
+  color: color-mix(in srgb, var(--header-text) 85%, var(--accent-color) 15%);
+}
+
+body {
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* 灯箱打开时的淡入。只给外层遮罩用，左右切图保持瞬时切换（连按方向键时不会闪烁）；
+   系统开了"减少动态效果"就不播放。 */
+@keyframes lightbox-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lightbox-fade {
+  animation: lightbox-fade-in 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-fade { animation: none; }
+}

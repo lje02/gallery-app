@@ -1,0 +1,55 @@
+{
+  "name": "gallery-app",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate deploy",
+    "prisma:migrate:dev": "prisma migrate dev",
+    "create-admin": "tsx prisma/create-admin.ts",
+    "publish-scheduled": "tsx prisma/publish-scheduled.ts",
+    "backfill-title-pinyin": "tsx prisma/backfill-title-pinyin.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0",
+    "@aws-sdk/s3-request-presigner": "^3.600.0",
+    "@prisma/client": "^5.18.0",
+    "bcryptjs": "^2.4.3",
+    "exifr": "^7.1.3",
+    "ioredis": "^6.0.0",
+    "jose": "^6.2.12",
+    "next": "^16.4.5",
+    "otpauth": "^9.5.1",
+    "pinyin-pro": "^3.28.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "recharts": "^3.10.1",
+    "sharp": "^0.33.4",
+    "slugify": "^1.6.6"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.2.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.2.8",
+    "@types/react-dom": "^19.2.3",
+    "autoprefixer": "^10.4.19",
+    "esbuild": "^0.28.0",
+    "eslint": "^9.17.0",
+    "eslint-config-next": "^16.4.5",
+    "postcss": "^8.4.39",
+    "prisma": "^5.18.0",
+    "tailwindcss": "^3.4.6",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.3"
+  }
+}

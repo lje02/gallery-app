@@ -1,0 +1,49 @@
+services:
+  web:
+    build:
+      context: .
+      args:
+        # next.config.js 的图片域名白名单是构建时写死的，
+        # 这里把 .env 里的值当成 build arg 传进去，构建时才能拿到真实的域名
+        S3_PUBLIC_HOSTNAME: ${S3_PUBLIC_HOSTNAME}
+        # 根布局设置了站点 Logo 时会用完整的 S3_PUBLIC_URL 拼图片地址（lib/r2.ts publicUrl()），
+        # 构建阶段预渲染页面就得用到，跟 S3_PUBLIC_HOSTNAME 一样必须当 build arg 传进去
+        S3_PUBLIC_URL: ${S3_PUBLIC_URL}
+        # NEXT_PUBLIC_ 变量是构建时写死进前端 JS 包的，不是运行时读的，
+        # 必须在这里当 build arg 传进去，不然 TurnstileWidget 永远不渲染，
+        # 注册接口的人机验证会一直失败（详见 Dockerfile 里的注释）
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
+      # DATABASE_URL 含数据库明文密码，不再走 args（args 会被固化进镜像层历史，
+      # docker history 能直接读出来）。改用 BuildKit secret，只在 Dockerfile 里
+      # 那一条 RUN 命令的进程环境里短暂存在，构建产物和镜像历史里都不会留下痕迹。
+      secrets:
+        - database_url
+    restart: unless-stopped
+    ports:
+      # 多节点部署：WG_IP 是本节点的 WireGuard 内网地址，只在 mesh 内可达，
+      # nginx-gateway.sh 在网关节点上把多个节点的 WG_IP:3000 做负载均衡。
+      # 单节点部署：.env 里不填 WG_IP 的话，回退绑 127.0.0.1，行为跟原来一样。
+      - "${WG_IP:-127.0.0.1}:3000:3000"
+    env_file:
+      - .env
+    # 默认（多节点/远程共享库模式）：数据库/Redis 连接 WireGuard 网内的共享实例
+    # （pg-redis-shared.sh 部署），本文件不带 postgres 容器，DATABASE_URL / REDIS_URL 直接读 .env 里的值。
+    # 单机模式（数据库和应用在同一台机器、不需要 WireGuard）：在 .env 里写
+    #   COMPOSE_FILE=docker-compose.yml:docker-compose.local-db.yml
+    # 叠加 docker-compose.local-db.yml，会多起一个 PostgreSQL 和一个 Redis 容器，详见那个文件的说明。
+    healthcheck:
+      # 镜像是 node:24-alpine 基础上没装 curl/wget，用 node 自己发一个请求最省事，
+      # 跟 scripts/first-deploy.sh 里探测应用是否就绪用的是同一招。
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+
+# 顶层 secret 声明：source 是宿主机的环境变量 DATABASE_URL（.env 已经有了，
+# 不用额外建密码文件）。构建时 compose 会把它临时挂载到 builder 容器里，
+# 对应 Dockerfile 里的 --mount=type=secret,id=database_url。
+secrets:
+  database_url:
+    environment: DATABASE_URL

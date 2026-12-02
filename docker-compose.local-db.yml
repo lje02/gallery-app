@@ -1,0 +1,69 @@
+# 单机部署用：数据库和 Redis 跟 web 跑在同一台机器上（Docker 容器），不需要 WireGuard。
+#
+# 这是一个"叠加文件"，不能单独使用，要跟 docker-compose.yml 一起加载。最省事的办法是在 .env 里写：
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.local-db.yml
+# docker compose 会自动读 .env 里的 COMPOSE_FILE，之后所有 `docker compose ...` 命令
+# （包括 scripts/ 里的脚本和 README 里的命令）都不用改、不用再带 -f。
+# first-deploy.sh 里选"1) 本机"会自动帮你写好这几项。
+#
+# 两套连接地址的分工：
+#   - web 容器：走 compose 内部网络，直接连 postgres:5432 / redis:6379（下面 web.environment 覆盖了
+#     .env 里的 DATABASE_URL / REDIS_URL，优先级高于 env_file）
+#   - 宿主机上的脚本（迁移、backup.sh、restore.sh、deploy.sh 清缓存）：连 127.0.0.1 发布出来的端口，
+#     用的是 .env 里的 DATABASE_URL / REDIS_URL（密码跟下面是同一个）
+# 这两个端口只绑在 127.0.0.1，不对公网暴露。
+
+services:
+  postgres:
+    # 跟 scripts/first-deploy.sh 里的 PG_CLIENT_MAJOR 保持同一个大版本：pg_dump 的客户端版本
+    # 必须 >= 服务端版本，不然 backup.sh 会拒绝导出。以后要升大版本，两边一起改（并按 README 的步骤迁移数据）
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gallery
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?单机模式需要在 .env 里设置 LOCAL_DB_PASSWORD（openssl rand -hex 24 生成）}
+      POSTGRES_DB: gallery
+    volumes:
+      # PostgreSQL 18 的官方镜像把数据目录挪到了 /var/lib/postgresql/18/docker，
+      # 挂载点要写 /var/lib/postgresql，而不是老版本的 /var/lib/postgresql/data
+      - gallery-pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${LOCAL_DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gallery -d gallery"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${LOCAL_REDIS_PASSWORD:?单机模式需要在 .env 里设置 LOCAL_REDIS_PASSWORD（openssl rand -hex 24 生成）}
+    # 用 shell 包一层是为了让密码从环境变量里读，不直接写进命令行参数；
+    # 开 AOF 持久化，重启后浏览量缓冲之类的计数不会丢
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - gallery-redisdata:/data
+    ports:
+      - "127.0.0.1:${LOCAL_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  web:
+    environment:
+      DATABASE_URL: postgresql://gallery:${LOCAL_DB_PASSWORD}@postgres:5432/gallery
+      REDIS_URL: redis://:${LOCAL_REDIS_PASSWORD}@redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  gallery-pgdata:
+  gallery-redisdata:

@@ -1,0 +1,275 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AlbumStatus {
+  DRAFT
+  PUBLISHED
+}
+
+// PUBLIC/PRIVATE 是跟 AlbumStatus 正交的另一个维度，只在 status = PUBLISHED 时才有意义：
+// DRAFT 是"还没定稿，管理员自己都还没对外发布"；PRIVATE 是"已经定稿发布，但只想给授权用户看"。
+// 两者混在一个枚举里会让"这个相册到底是没写完还是特意不公开"变得含糊，所以拆成两个字段。
+enum AlbumVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+model Category {
+  id        String     @id @default(cuid())
+  name      String
+  slug      String     @unique
+  sortOrder Int        @default(0)
+  parent    Category?  @relation("CategoryToChildren", fields: [parentId], references: [id], onDelete: SetNull)
+  parentId  String?
+  children  Category[] @relation("CategoryToChildren")
+  albums    Album[]
+  navLinks  NavLink[]
+  createdAt DateTime   @default(now())
+
+  @@index([parentId])
+}
+
+model Album {
+  id               String      @id @default(cuid())
+  title            String // 三元组索引(pg_trgm)见迁移 20260723000000_search_perf，加速 ILIKE 模糊搜索
+  titlePinyin      String      @default("") // title 对应的拼音搜索串（全拼+首字母），见 lib/pinyin.ts；同样建了 pg_trgm 索引，见迁移 20260801000000_title_pinyin
+  slug             String      @unique
+  description      String? // 同样建了 pg_trgm 索引，见上
+  coverKey         String? // R2 object key，封面图（可在后台手动指定，否则默认取第一张）
+  coverBlurDataURL String? // 封面对应 Photo 的 blurDataURL 冗余存一份，省得列表页为了拿它去关联查 Photo 表
+  tags             Tag[]
+  status           AlbumStatus @default(DRAFT)
+  visibility       AlbumVisibility @default(PUBLIC) // 只在 status = PUBLISHED 时有意义，见上面枚举的注释
+  allowedUsers     User[] // visibility = PRIVATE 时，只有在这个列表里的用户能访问；PUBLIC 相册不看这个字段
+  shareLinks       ShareLink[] // visibility = PRIVATE 的另一种访问方式：不用注册账号，知道链接（带 token）就能看
+  featured         Boolean     @default(false) // 首页置顶，跟发布时间无关，运营手动挑
+  scheduledPublishAt DateTime? // 只在 status = DRAFT 时有意义：到这个时间由 scripts/publish-scheduled.ts（配 cron）自动转成 PUBLISHED
+  viewCount        Int         @default(0)
+  viewsDaily       AlbumViewDaily[]
+  photos           Photo[]
+  category         Category?   @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  categoryId       String?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  publishedAt      DateTime?
+
+  // 谁把这个图集的状态变成 PUBLISHED 就记谁（草稿转正、定时发布到点前先设置定时的那一刻，
+  // 都算——具体逻辑在 app/api/monkey/albums/route.ts 和 albums/[id]/route.ts 里，
+  // 见那两个文件里对应的注释）。用来在封面卡片上打发布者角标，见 lib/publisher-badge.ts。
+  // onDelete: SetNull——管理员账号被删掉之后，这个图集不用跟着遭殃或者卡住删不掉，
+  // 单纯就是这张卡片上不再显示角标而已。
+  publishedBy      AdminUser?  @relation(fields: [publishedById], references: [id], onDelete: SetNull)
+  publishedById    String?
+
+  // 公开列表类查询（首页/分类/标签/搜索/sitemap）几乎总是同时按 status 和 visibility 过滤、
+  // 再按 publishedAt 排序，索引顺序跟这个查询模式对齐
+  @@index([status, visibility, publishedAt])
+  @@index([categoryId])
+  // 首页"置顶"排序：先按 featured 倒序，再按 publishedAt 倒序
+  @@index([status, visibility, featured, publishedAt])
+  // scripts/publish-scheduled.ts 定期扫描 status = DRAFT 且 scheduledPublishAt 到期的相册
+  @@index([status, scheduledPublishAt])
+}
+
+// 标签的名字本身就是它的标识，也是 /[slug] 这个扁平路由下的 URL 段（跟之前 String[] 版本行为一致，
+// 没有另外引入独立的 slug 字段）：改名 = 改这一行的 name，URL 跟着变；
+// 合并 = 把某个 Tag 关联的图集转接到另一个 Tag 上，再删掉旧的这一行。
+// 之前 Album.tags 是 String[]，重命名/合并要把所有相关图集的数组整个重写一遍，
+// 还得用 unnest() 原生 SQL 才能统计每个标签下有多少图集；换成这张表 + 隐式多对多关系后，
+// 重命名只需改一行，统计交给 Prisma 的关系计数，合并也有了真正的唯一性保证（不会出现同一图集挂两个同名标签）。
+model Tag {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  albums    Album[]
+}
+
+model Photo {
+  id          String   @id @default(cuid())
+  album       Album    @relation(fields: [albumId], references: [id], onDelete: Cascade)
+  albumId     String
+  r2Key       String // 原图 key
+  thumbKey    String // 缩略图 key
+  width       Int
+  height      Int
+  altText     String?
+  blurDataURL String? // 上传时前端生成的极小尺寸 base64 图，给 next/image 做加载时的模糊占位
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  // 下面这些都是从原图 EXIF 提取的，前端上传时用 exifr 解析（见 lib/exif.ts），
+  // 拿不到就整体留空，不强制要求照片必须带 EXIF（截图、修过图丢了 EXIF 的图片很常见）。
+  // 全部存成人类可读的字符串（"f/1.8"、"1/250"），不存原始有理数分数，
+  // 省得前端每次展示还要自己格式化一遍。
+  takenAt      DateTime?
+  cameraMake   String?
+  cameraModel  String?
+  lensModel    String?
+  focalLength  String?
+  aperture     String?
+  shutterSpeed String?
+  iso          Int?
+
+  @@index([albumId, sortOrder])
+}
+
+// 超级管理员：只能通过命令行 prisma/create-admin.ts 创建（一般就是部署时的初始账号），
+// 拥有全部权限，且是唯一能创建/编辑/删除其他管理员的角色。
+// 普通管理员（ADMIN）由超级管理员在后台创建，按下面三个 can* 字段分别授权，
+// 没勾选的模块对应的接口会直接拒绝——具体校验逻辑见 lib/auth.ts 的 requirePermissionApi()。
+// 用三个独立的布尔字段而不是一个 permissions 数组/JSON字段：数量少（就三个模块）、
+// 类型是编译期检查的，比字符串数组更不容易因为拼错权限名而悄悄失效。
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+}
+
+model AdminUser {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  passwordHash   String
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  createdAt      DateTime  @default(now())
+
+  // 会话版本号：签进 admin_session 令牌（见 lib/auth.ts），每次校验都跟这一列比对。
+  // 改密码、登出、开关两步验证、超级管理员重置密码时 +1，之前签发的所有令牌立即失效，
+  // 不用等 7 天自然过期。账号被删除时行不存在，同样会让旧令牌立即失效。
+  sessionVersion Int @default(0)
+
+  role AdminRole @default(ADMIN)
+
+  // 两步验证（TOTP），只对 SUPER_ADMIN 生效，见 lib/two-factor.ts。
+  // failedAttempts/lockedUntil 是密码和验证码共用的同一套锁定计数——都是"证明你是这个人"
+  // 的同一道门，没必要分成两套独立的失败计数和锁定时间。
+  twoFactorSecret      String? // AES-256-GCM 加密后的密文（base64），不是明文密钥
+  twoFactorEnabled     Boolean @default(false)
+  twoFactorBackupCodes String? // JSON 数组，存 bcrypt 哈希后的一次性备用码
+
+  // 下面三项只对 role = ADMIN 的账号有意义；SUPER_ADMIN 不看这几个字段，
+  // 权限判断在代码里直接短路成"全部放行"（见 requirePermissionApi）
+  canManageContent  Boolean @default(false) // 相册/照片/标签/分类/导航菜单
+  canManageUsers    Boolean @default(false) // 前台注册用户的查看/授权/删除
+  canManageSettings Boolean @default(false) // 网站外观设置（标题/Logo/配色/关于页）
+
+  publishedAlbums Album[] // 反向关系，见 Album.publishedBy 上的注释
+}
+
+// 前台注册的普通用户，跟 AdminUser 是两套完全独立的账号体系——不同的表、不同的 session
+// cookie（见 lib/user-auth.ts 的 user_session vs lib/auth.ts 的 admin_session）、
+// proxy.ts 里分开校验，任何情况下一个用户的登录态都不能被当成管理员权限使用。
+// 字段结构照抄 AdminUser 那套（同样的失败次数锁定 + bcrypt 哈希），是同一套安全模型，
+// 只是权限范围完全不同：User 除了"能不能看某个私密相册"以外，没有任何后台操作权限。
+model User {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  passwordHash   String
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  createdAt      DateTime  @default(now())
+  albums         Album[] // 被授权访问的私密相册（隐式多对多，对应 Album.allowedUsers）
+}
+
+// 私密相册的另一种访问方式：不强制要求对方注册账号 + 你去后台手动授权，
+// 生成一条带 token 的链接，知道链接就能看，更适合"发给家人朋友看一下婚礼照片"这种低门槛场景。
+// 跟 User/allowedUsers 那套账号授权可以并存，互不冲突：/api/albums/[slug]/photos
+// 判断权限时，"当前登录用户在 allowedUsers 里" 或 "带了一个有效的 ShareLink token" 任一成立就放行。
+//
+// token 单独存一个字段而不是直接拿 id 当 token：cuid() 生成的 id 本身不保密，
+// 独立的 token 字段可以在不改变这条记录身份的情况下单独"作废重发"（改这一个字段就行，
+// 不用删记录重建，访问统计之类的关联数据也不用跟着迁移）。
+model ShareLink {
+  id        String    @id @default(cuid())
+  // token 是"持有即可访问私密相册"的保密凭证，必须不可预测。cuid() 里有时间戳、计数器、
+  // 机器指纹等可推测的成分，不适合当保密令牌，所以改用 uuid()（v4，122 位随机数）。
+  // 这是 Prisma 客户端生成的默认值，不涉及数据库结构变化，不需要新的迁移；
+  // 已经发出去的旧链接（cuid 格式）继续有效，想作废的话在后台撤销后重新生成即可。
+  token     String    @unique @default(uuid())
+  album     Album     @relation(fields: [albumId], references: [id], onDelete: Cascade)
+  albumId   String
+  label     String? // 备注用，比如"发给小明家"，方便后台区分同一相册开了好几条链接
+  expiresAt DateTime? // 留空 = 永久有效，直到手动撤销
+  revokedAt DateTime? // 手动撤销：不直接删记录，保留"这条链接曾经存在过、什么时候被收回"的痕迹
+  createdAt DateTime  @default(now())
+
+  @@index([albumId])
+}
+
+// 每日浏览量明细，给后台的浏览趋势图用。
+// Album.viewCount 只是一个不断累加的总数，看不出"最近是涨是跌"；这张表按天分桶存增量，
+// 换个维度就能查"最近 30 天每天多少浏览"。写入位置在 lib/view-count.ts 的 flush 逻辑里，
+// 跟总数 viewCount 在同一次 flush 里一起更新，不会因为多了这张表而多一轮数据库往返。
+model AlbumViewDaily {
+  id      String   @id @default(cuid())
+  album   Album    @relation(fields: [albumId], references: [id], onDelete: Cascade)
+  albumId String
+  date    DateTime @db.Date // 只存日期部分（UTC 天），同一天同一相册只有一行
+  count   Int      @default(0)
+
+  @@unique([albumId, date])
+  @@index([date])
+}
+
+// 全局外观设置，只存一行数据（id 固定为 1）
+model SiteSetting {
+  id              Int      @id @default(1)
+  siteTitle       String   @default("图集")
+  siteDescription String   @default("一个简单的图集展示站")
+  logoKey         String? // R2 object key，站点 logo；留空则页头显示纯文字标题
+  backgroundColor String   @default("#f6f3ee")
+  textColor       String   @default("#1f1b16")
+  accentColor     String   @default("#c2410c")
+  icpNumber       String   @default("") // 备案号，比如"京ICP备xxxxxxxx号"；留空则页脚不显示这一项
+  contactInfo     String   @default("") // 联系方式，纯文本，比如邮箱或微信号；留空则页脚不显示这一项
+  aboutContent    String   @default("") // 关于页正文，按空行分段的纯文本；留空则关于页显示占位提示
+  // 侧栏广告位的原始嵌入代码（HTML/JS 片段，比如 AdSense 给的那一段），5 个广告位
+  // 各自独立一份，不是重复同一份。哪个位置留空，那个位置前台就走占位块兜底
+  // （见 app/components/AdSidebar.tsx）。这里存的是管理员自己贴进来的代码，会原样
+  // 渲染到公开页面给所有访客执行。这几个字段等于"能在全站任意页面（包括超级管理员自己
+  // 浏览前台时）执行任意 JS"，所以只允许超级管理员修改（见 app/api/monkey/settings/route.ts），
+  // 拿到 settings 权限的子管理员只能改外观文字类字段。贴错代码会在前台报错，改起来要谨慎。
+  adCode1         String   @default("")
+  adCode2         String   @default("")
+  adCode3         String   @default("")
+  adCode4         String   @default("")
+  adCode5         String   @default("")
+  // 移动端弹窗广告位，跟上面 5 个桌面侧栏广告位各自独立一份代码，见 MobileAdPopup.tsx。
+  // 3 个位在同一个弹窗里堆叠展示；留空的位不展示，3 个都留空则整个弹窗都不弹。
+  mobileAdCode1   String   @default("")
+  mobileAdCode2   String   @default("")
+  mobileAdCode3   String   @default("")
+  updatedAt       DateTime @updatedAt
+}
+
+// logo 的 base64 数据单独存一张表，不跟 SiteSetting 放一起。
+// SiteSetting 是 layout.tsx 每个页面都会查的高频表，混进一份图片数据会拖慢每次页面渲染；
+// 这张表只有 icon.tsx / apple-icon.tsx 生成 favicon 时才查（还带 1 小时缓存），互不影响。
+// 存这份数据本身是为了让 favicon 生成不用再对外发起 HTTP 请求去 R2 拉图——
+// 那次请求会经过 Cloudflare，容易被 Bot Fight Mode 之类的机器人防护拦成 403。
+model SiteAsset {
+  id        Int      @id @default(1)
+  logoData  String? // base64 data URI，上传时前端已经缩小过，专给 favicon 用
+  updatedAt DateTime @updatedAt
+}
+
+// 页头导航菜单项：要么关联一个分类（自动生成筛选链接），要么自己填一个 url（站内路径或外部链接）
+model NavLink {
+  id         String    @id @default(cuid())
+  label      String
+  url        String? // 关联了分类时可以留空，实际链接由 categoryId 算出来
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  categoryId String?
+  sortOrder  Int       @default(0)
+  newTab     Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+
+  @@index([sortOrder])
+  @@index([categoryId])
+}
